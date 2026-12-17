@@ -13,6 +13,7 @@ node_modules/
 rag-chatbot/data/uploads/
 rag-chatbot/data/chroma_db/
 rag-chatbot/data/indexed_doc.json
+rag-chatbot/data/indexed_docs.json
 rag-chatbot/data/provider_config.json
 
 # Environment & OS files

@@ -8,6 +8,7 @@ DATA_DIR = BASE_DIR / "data"
 UPLOAD_DIR = DATA_DIR / "uploads"
 CHROMA_PERSIST_DIR = DATA_DIR / "chroma_db"
 INDEX_STATE_FILE = DATA_DIR / "indexed_doc.json"
+INDEXED_DOCS_FILE = DATA_DIR / "indexed_docs.json"
 PROVIDER_CONFIG_FILE = DATA_DIR / "provider_config.json"
 FRONTEND_DIR = BASE_DIR / "frontend"
 
@@ -30,6 +31,11 @@ EMBEDDING_DEVICE = "cpu"
 CHUNK_SIZE = 800
 CHUNK_OVERLAP = 150
 TOP_K = 4
+HYBRID_CANDIDATES_K = 12
+RRF_K = 60
+ENABLE_CROSS_ENCODER_RERANKER = False
+CROSS_ENCODER_MODEL_NAME = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+MAX_HISTORY_TURNS = 6
 
 # Upload guardrails
 MAX_PDF_SIZE_MB = 50

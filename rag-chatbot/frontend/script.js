@@ -344,6 +344,82 @@
     return hasPdfExtension && hasPdfMime;
   }
 
+  function handleFilesSelection(fileList) {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
+    if (files.length === 1) {
+      handleFileSelection(files[0]);
+      return;
+    }
+
+    clearUploadError();
+    const invalid = files.find((f) => !isPdfFile(f));
+    if (invalid) {
+      showUploadError(`Invalid file type: ${invalid.name}. Please select only PDF (.pdf) documents.`);
+      el.pdfFileInput.value = '';
+      return;
+    }
+
+    const totalSize = files.reduce((sum, f) => sum + f.size, 0);
+    state.selectedFile = { name: `${files.length} PDFs`, size: totalSize };
+    el.selectedFileName.textContent = `${files.length} PDFs selected`;
+    el.selectedFileSize.textContent = formatFileSize(totalSize);
+    el.filePreviewNote.textContent = '· Uploading...';
+    el.filePreviewCard.hidden = false;
+    el.uploadProgressWrap.hidden = false;
+    setUploadProgress(0);
+    setDocumentStatus('pdf_selected');
+
+    const formData = new FormData();
+    files.forEach((f) => formData.append('files', f));
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${API_BASE}/api/upload-multiple`);
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        const pct = (event.loaded / event.total) * 100;
+        setUploadProgress(pct);
+        if (pct >= 100) {
+          setDocumentStatus('processing');
+          el.filePreviewNote.textContent = '· Extracting & embedding...';
+        }
+      }
+    };
+
+    xhr.onload = () => {
+      el.uploadProgressWrap.hidden = true;
+      let payload = {};
+      try {
+        payload = JSON.parse(xhr.responseText || '{}');
+      } catch {
+        payload = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const docs = Array.isArray(payload.documents) ? payload.documents : [];
+        const totalChunks = docs.reduce((acc, d) => acc + (d.chunks || 0), 0);
+        const totalPages = docs.reduce((acc, d) => acc + (d.total_pages || 0), 0);
+        el.selectedFileName.textContent =
+          docs.length > 1 ? `${docs.length} PDFs indexed` : (docs[0]?.filename || `${files.length} PDFs`);
+        el.filePreviewNote.textContent = `· ${totalPages} pages, ${totalChunks} chunks ready`;
+        setDocumentStatus('ready');
+      } else {
+        showUploadError(payload.detail || `Upload failed (HTTP ${xhr.status}).`);
+        setDocumentStatus('no_document');
+        el.filePreviewCard.hidden = true;
+      }
+    };
+
+    xhr.onerror = () => {
+      el.uploadProgressWrap.hidden = true;
+      showUploadError('Network error while uploading PDFs.');
+      setDocumentStatus('no_document');
+      el.filePreviewCard.hidden = true;
+    };
+
+    xhr.send(formData);
+  }
+
   function handleFileSelection(file) {
     clearUploadError();
 
@@ -761,39 +837,90 @@
     renderConversations();
     renderActiveChat();
 
+    const historyPayload = conv.messages
+      .slice(-7, -1)
+      .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.text)
+      .map((m) => ({ role: m.role, content: m.text }));
+
+    const assistantMsg = {
+      id: generateId('msg'),
+      role: 'assistant',
+      text: '',
+      sources: [],
+      metrics: null,
+      timestamp: formatTimestamp(),
+    };
+
     try {
-      const response = await fetch(`${API_BASE}/api/chat`, {
+      const response = await fetch(`${API_BASE}/api/chat/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: text }),
+        body: JSON.stringify({ question: text, history: historyPayload }),
       });
 
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(payload.detail || `Request failed (HTTP ${response.status}).`);
+      if (!response.ok || !response.body) {
+        const errPayload = await response.json().catch(() => ({}));
+        throw new Error(errPayload.detail || `Request failed (HTTP ${response.status}).`);
       }
 
-      conv.messages.push({
-        id: generateId('msg'),
-        role: 'assistant',
-        text: payload.answer || 'No response received.',
-        sources: Array.isArray(payload.sources) ? payload.sources : [],
-        metrics: payload.metrics || null,
-        timestamp: formatTimestamp(),
-      });
-      updateLastQuerySpeed(payload.metrics);
+      conv.messages.push(assistantMsg);
+      state.isLoadingResponse = false;
+      renderActiveChat();
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          let evt = null;
+          try {
+            evt = JSON.parse(trimmed.slice(5).trim());
+          } catch {
+            continue;
+          }
+          if (evt.type === 'sources') {
+            assistantMsg.sources = Array.isArray(evt.sources) ? evt.sources : [];
+          } else if (evt.type === 'token') {
+            assistantMsg.text += evt.content || '';
+            renderActiveChat();
+          } else if (evt.type === 'done') {
+            assistantMsg.metrics = evt.metrics || null;
+            updateLastQuerySpeed(evt.metrics);
+            renderActiveChat();
+          } else if (evt.type === 'error') {
+            throw new Error(evt.detail || 'Streaming error.');
+          }
+        }
+      }
+
+      if (!assistantMsg.text.trim()) {
+        assistantMsg.text = 'No response received.';
+      }
     } catch (error) {
       const message =
         error instanceof TypeError
           ? 'Could not reach the FastAPI backend on port 8000.'
           : error.message || 'An unexpected error occurred.';
 
-      conv.messages.push({
-        id: generateId('msg'),
-        role: 'assistant',
-        text: `Error: ${message}`,
-        timestamp: formatTimestamp(),
-      });
+      if (!conv.messages.includes(assistantMsg)) {
+        conv.messages.push({
+          id: generateId('msg'),
+          role: 'assistant',
+          text: `Error: ${message}`,
+          timestamp: formatTimestamp(),
+        });
+      } else if (!assistantMsg.text) {
+        assistantMsg.text = `Error: ${message}`;
+      }
     } finally {
       state.isLoadingResponse = false;
       updateSendButtonState();
@@ -839,8 +966,9 @@
     });
 
     el.pdfFileInput.addEventListener('change', (event) => {
-      const file = event.target.files && event.target.files[0];
-      if (file) handleFileSelection(file);
+      if (event.target.files && event.target.files.length > 0) {
+        handleFilesSelection(event.target.files);
+      }
     });
 
     let dragDepth = 0;
@@ -864,8 +992,9 @@
       event.preventDefault();
       dragDepth = 0;
       el.dropOverlay.hidden = true;
-      const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
-      if (file) handleFileSelection(file);
+      if (event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files.length > 0) {
+        handleFilesSelection(event.dataTransfer.files);
+      }
     });
 
     el.removeFileBtn.addEventListener('click', removeSelectedFile);

@@ -1,0 +1,8 @@
+.git
+.pytest_cache
+__pycache__
+*.pyc
+rag-chatbot/data/uploads/*
+rag-chatbot/data/chroma_db/*
+rag-chatbot/data/*.json
+rag-chatbot/frontend/node_modules

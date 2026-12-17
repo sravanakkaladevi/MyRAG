@@ -1,0 +1,13 @@
+services:
+  rag-chatbot:
+    build:
+      context: .
+      dockerfile: rag-chatbot/Dockerfile
+    container_name: rag-chatbot-app
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./rag-chatbot/data:/app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
